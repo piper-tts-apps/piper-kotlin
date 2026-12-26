@@ -14,7 +14,9 @@ internal data class ResolvedSsmlSentence(
  * JVM-testable extraction of the resolveOptions closure inside
  * [PiperEngine.synthesizeSsml]: fragment order is
  * preserved, each sentence's prosody rate is mapped through
- * [SpeedCurve.lengthScaleForRate], and [speakerId] overrides every sentence.
+ * [SpeedCurve.lengthScaleForRate] and combined with the base
+ * lengthScale (so a caller's overall speech rate still applies under
+ * SSML prosody), and [speakerId] overrides every sentence.
  */
 internal fun resolveSsmlPlan(
     ssml: String,
@@ -26,7 +28,7 @@ internal fun resolveSsmlPlan(
             sentence = planned,
             options = base.copy(
                 speakerId = speakerId,
-                lengthScale = SpeedCurve.lengthScaleForRate(planned.rate)
+                lengthScale = base.lengthScale * SpeedCurve.lengthScaleForRate(planned.rate)
             )
         )
     }

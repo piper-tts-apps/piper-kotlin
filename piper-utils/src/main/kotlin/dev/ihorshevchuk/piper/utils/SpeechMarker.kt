@@ -55,7 +55,8 @@ data class SpeechMarker(
         sentence: String,
         sentenceRange: MarkerRange,
         startByteOffset: Int,
-        totalBytes: Int
+        totalBytes: Int,
+        sourceMap: TextSourceMap? = null
     ): List<SpeechMarker> {
         val words = splitWords(sentence)
         if (words.isEmpty() || totalBytes <= 0 || sentenceRange.location < 0) {
@@ -76,7 +77,7 @@ data class SpeechMarker(
         for (word in words) {
             val idx = sentence.indexOf(word, searchFrom)
             if (idx < 0) continue
-            val wordRange = MarkerRange(sentenceRange.location + idx, word.length)
+            val wordRange = wordRange(sourceMap, sentenceRange, idx, word.length)
             val wordBytes = (totalBytes * (word.length.toDouble() / totalCharacters)).toInt()
             markers.add(SpeechMarker(wordRange, currentByteOffset, SpeechMarkerType.WORD))
             currentByteOffset += wordBytes
@@ -100,7 +101,8 @@ data class SpeechMarker(
         sentence: String,
         sentenceRange: MarkerRange,
         startByteOffset: Int,
-        groups: List<PhonemeGroup>
+        groups: List<PhonemeGroup>,
+        sourceMap: TextSourceMap? = null
     ): List<SpeechMarker> {
         if (sentenceRange.location < 0) {
             return listOf(SpeechMarker(sentenceRange, startByteOffset, SpeechMarkerType.SENTENCE))
@@ -114,13 +116,13 @@ data class SpeechMarker(
         val totalSamplesFromGroups = groups.sumOf { it.sampleCount }
         if (totalSamplesFromGroups <= 0) {
             val totalBytesFallback = max(1, rawTokens.sumOf { it.length } * 200)
-            return generateMarkers(sentence, sentenceRange, startByteOffset, totalBytesFallback)
+            return generateMarkers(sentence, sentenceRange, startByteOffset, totalBytesFallback, sourceMap)
         }
 
         val realGroups = groups.filter { !it.isSpecial }
         if (realGroups.isEmpty()) {
             val totalBytes = totalSamplesFromGroups * BYTES_PER_SAMPLE
-            return generateMarkers(sentence, sentenceRange, startByteOffset, totalBytes)
+            return generateMarkers(sentence, sentenceRange, startByteOffset, totalBytes, sourceMap)
         }
 
         // Strip surrounding punctuation (#31) so "‘idealists’." still highlights "idealists".
@@ -143,7 +145,7 @@ data class SpeechMarker(
         for ((i, core) in coreWords.withIndex()) {
             val idx = sentence.indexOf(core, searchFrom)
             if (idx < 0) continue
-            val wordRange = MarkerRange(sentenceRange.location + idx, core.length)
+            val wordRange = wordRange(sourceMap, sentenceRange, idx, core.length)
 
             // Distribute phoneme groups across words proportionally; the last
             // word takes whatever remains so the sum is exact.
@@ -172,6 +174,21 @@ data class SpeechMarker(
 
         return markers
     }
+
+    /**
+     * A word's source range: through the sentence's [TextSourceMap] when
+     * the source encoding differs from the decoded sentence (SSML
+     * entities, markup between runs), else contiguous after the sentence
+     * range (plain text).
+     */
+    private fun wordRange(
+        sourceMap: TextSourceMap?,
+        sentenceRange: MarkerRange,
+        offsetInSentence: Int,
+        length: Int
+    ): MarkerRange =
+        sourceMap?.sourceRange(offsetInSentence, length)
+            ?: MarkerRange(sentenceRange.location + offsetInSentence, length)
 
     /** Splits on Unicode whitespace. */
     private fun splitWords(text: String): List<String> {

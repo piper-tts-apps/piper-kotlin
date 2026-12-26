@@ -14,12 +14,20 @@ import org.xmlpull.v1.XmlPullParserFactory
  * Break fragments carry an empty range at the break's position.
  * @param pauseMillis silence to render for this fragment, from `<break>`;
  * 0 for text fragments.
+ * @param sourceRange the fragment's range in the original SSML source
+ * (UTF-16 units): the character-data span for text fragments, the tag
+ * span for `<break>`. Null when the source could not be mapped; such
+ * fragments still synthesize, they just produce no markers.
+ * @param sourceMap maps offsets in [text] back to source ranges, for
+ * word-level markers. Null exactly when [sourceRange] is.
  */
 data class SsmlFragment(
     val text: String,
     val rate: Float,
     val range: IntRange,
-    val pauseMillis: Long = 0L
+    val pauseMillis: Long = 0L,
+    val sourceRange: MarkerRange? = null,
+    val sourceMap: TextSourceMap? = null
 )
 
 /**
@@ -77,28 +85,43 @@ object SsmlParser {
     fun parse(ssml: String): List<SsmlFragment> {
         if (ssml.isBlank()) return emptyList()
         if (!ssml.contains('<')) {
-            return listOf(SsmlFragment(text = ssml, rate = 1.0f, range = 0 until ssml.length))
+            return listOf(rawFragment(ssml))
         }
         return try {
-            parseDocument("<speak>$ssml</speak>")
+            parseDocument(ssml)
         } catch (e: Exception) {
             // Malformed markup: speak the raw input rather than dropping text.
-            listOf(SsmlFragment(text = ssml, rate = 1.0f, range = 0 until ssml.length))
+            listOf(rawFragment(ssml))
         }
     }
 
-    private fun parseDocument(xml: String): List<SsmlFragment> {
+    /** The whole input as one fragment, mapped onto itself. */
+    private fun rawFragment(ssml: String): SsmlFragment = SsmlFragment(
+        text = ssml,
+        rate = 1.0f,
+        range = 0 until ssml.length,
+        sourceRange = MarkerRange(0, ssml.length),
+        sourceMap = TextSourceMap.identity(0, ssml.length)
+    )
+
+    private fun parseDocument(ssml: String): List<SsmlFragment> {
         val parser = XmlPullParserFactory.newInstance().newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(xml.reader())
+        // Synthetic root: text outside tags and a missing <speak> still
+        // parse. The cursor works on the original source, so the wrapper
+        // events are recognized and skipped below.
+        parser.setInput("<speak>$ssml</speak>".reader())
+        val cursor = SsmlSourceCursor(ssml)
 
         val fragments = mutableListOf<SsmlFragment>()
         val plain = StringBuilder()
         val rates = ArrayDeque<Float>()
         rates.addLast(1.0f)
         val text = StringBuilder()
+        var wrapperOpen = false
+        var userDepth = 0
 
-        fun flushText() {
+        fun flushText(map: TextSourceMap?) {
             if (text.isBlank()) {
                 text.clear()
                 return
@@ -107,49 +130,71 @@ object SsmlParser {
             text.clear()
             val start = plain.length
             plain.append(t)
-            fragments.add(SsmlFragment(text = t, rate = rates.last(), range = start until plain.length))
+            fragments.add(
+                SsmlFragment(
+                    text = t,
+                    rate = rates.last(),
+                    range = start until plain.length,
+                    sourceRange = map?.wholeRange(),
+                    sourceMap = map
+                )
+            )
         }
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
-                XmlPullParser.TEXT -> {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                     val t = parser.text
-                    if (t.isNotBlank()) text.append(t)
+                    if (!t.isNullOrBlank()) text.append(t)
                 }
                 XmlPullParser.START_TAG -> {
-                    flushText()
-                    val name = parser.name.lowercase()
-                    if (name == "break") {
-                        val millis = breakMillis(parser)
-                        if (millis > 0) {
-                            val pos = plain.length
-                            fragments.add(
-                                SsmlFragment(
-                                    text = "",
-                                    rate = rates.last(),
-                                    range = pos until pos,
-                                    pauseMillis = millis
+                    if (!wrapperOpen) {
+                        // The synthetic <speak> root.
+                        wrapperOpen = true
+                    } else {
+                        val advance = cursor.beforeTag(parser.name, closing = false, text.toString())
+                        flushText(advance.textMap)
+                        userDepth++
+                        val name = parser.name.lowercase()
+                        if (name == "break") {
+                            val millis = breakMillis(parser)
+                            if (millis > 0) {
+                                val pos = plain.length
+                                fragments.add(
+                                    SsmlFragment(
+                                        text = "",
+                                        rate = rates.last(),
+                                        range = pos until pos,
+                                        pauseMillis = millis,
+                                        sourceRange = advance.tagRange
+                                    )
                                 )
-                            )
+                            }
                         }
+                        rates.addLast(
+                            if (name == "prosody") {
+                                parseRate(parser.getAttributeValue(null, "rate"), rates.last())
+                            } else {
+                                rates.last()
+                            }
+                        )
                     }
-                    rates.addLast(
-                        if (name == "prosody") {
-                            parseRate(parser.getAttributeValue(null, "rate"), rates.last())
-                        } else {
-                            rates.last()
-                        }
-                    )
                 }
                 XmlPullParser.END_TAG -> {
-                    flushText()
-                    if (rates.size > 1) rates.removeLast()
+                    if (userDepth == 0) {
+                        // The synthetic root closes: flush trailing text.
+                        flushText(cursor.finish(text.toString()))
+                    } else {
+                        val advance = cursor.beforeTag(parser.name, closing = true, text.toString())
+                        flushText(advance.textMap)
+                        userDepth--
+                        if (rates.size > 1) rates.removeLast()
+                    }
                 }
             }
             event = parser.next()
         }
-        flushText()
         return fragments
     }
 

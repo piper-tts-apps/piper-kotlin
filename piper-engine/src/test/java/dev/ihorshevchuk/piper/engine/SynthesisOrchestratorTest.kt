@@ -112,6 +112,30 @@ class SynthesisOrchestratorTest {
     }
 
     @Test
+    fun `sentence marker is emitted before its audio exactly once`() {
+        val fake = FakeNativeSynth()
+        fake.chunks += chunk(100)
+        val orchestrator = SynthesisOrchestrator(fake)
+        val events = mutableListOf<String>()
+
+        orchestrator.synthesize(
+            planned("Hello world."),
+            resolveOptions = { baseOptions },
+            isCancelled = { false },
+            callbacks = SynthesisOrchestrator.Callbacks(
+                onSamples = { events += "samples" },
+                onMarkers = { batch ->
+                    events += batch.map { "marker:${it.type}" }
+                }
+            )
+        )
+
+        assertEquals("marker:SENTENCE", events.first())
+        assertEquals(1, events.count { it == "marker:SENTENCE" })
+        assertTrue(events.indexOf("marker:SENTENCE") < events.indexOf("samples"))
+    }
+
+    @Test
     fun `skips sentence that fails to start and continues with the rest`() {
         val fake = FakeNativeSynth()
         fake.startResult = { sentence ->

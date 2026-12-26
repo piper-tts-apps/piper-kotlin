@@ -4,6 +4,7 @@ import dev.ihorshevchuk.piper.utils.AlignmentParser
 import dev.ihorshevchuk.piper.utils.PhonemeGroup
 import dev.ihorshevchuk.piper.utils.PlannedSentence
 import dev.ihorshevchuk.piper.utils.SpeechMarker
+import dev.ihorshevchuk.piper.utils.SpeechMarkerType
 
 /**
  * Sentence-by-sentence synthesis orchestration.
@@ -60,6 +61,21 @@ internal class SynthesisOrchestrator(private val native: NativeSynth) {
             if (native.start(sentence.text, resolveOptions(sentence)) == NativeSynth.ERR_GENERIC) {
                 continue
             }
+            // The sentence marker goes out before its audio: clients that
+            // highlight by range (rangeStart callbacks, reader UI) need it
+            // ahead of the frames it describes. Word markers need the
+            // sentence's alignment totals, so they follow below.
+            if (sentence.range.location >= 0) {
+                callbacks.onMarkers(
+                    listOf(
+                        SpeechMarker(
+                            sentence.range,
+                            sentenceStartByteOffset.toInt(),
+                            SpeechMarkerType.SENTENCE
+                        )
+                    )
+                )
+            }
             var sentenceBytes = 0L
             val groups = mutableListOf<PhonemeGroup>()
             while (true) {
@@ -90,17 +106,20 @@ internal class SynthesisOrchestrator(private val native: NativeSynth) {
                         sentence = sentence.text,
                         sentenceRange = sentence.range,
                         startByteOffset = sentenceStartByteOffset.toInt(),
-                        groups = groups
+                        groups = groups,
+                        sourceMap = sentence.sourceMap
                     )
                 } else {
                     SpeechMarker.generateMarkers(
                         sentence = sentence.text,
                         sentenceRange = sentence.range,
                         startByteOffset = sentenceStartByteOffset.toInt(),
-                        totalBytes = sentenceBytes.toInt()
+                        totalBytes = sentenceBytes.toInt(),
+                        sourceMap = sentence.sourceMap
                     )
                 }
-                callbacks.onMarkers(markers)
+                // Sentence marker already emitted before the audio.
+                callbacks.onMarkers(markers.filter { it.type == SpeechMarkerType.WORD })
             }
         }
         return totalBytes

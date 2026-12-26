@@ -159,16 +159,17 @@ class PiperEngine(
      *
      * [speakerId] overrides the voice default for every fragment; each
      * fragment's rate resolves through [SpeedCurve.lengthScaleForRate].
-     * Marker ranges are offsets into the concatenated SSML plain text.
+     * Marker ranges are UTF-16 offsets into the original SSML source.
      */
     fun synthesizeSsml(
         ssml: String,
         speakerId: Int,
         onSamples: (FloatArray) -> Unit,
         onAlignment: (List<PhonemeGroup>) -> Unit = {},
-        onMarkers: (List<SpeechMarker>) -> Unit = {}
+        onMarkers: (List<SpeechMarker>) -> Unit = {},
+        baseOptions: PiperSynthesizeOptions? = null
     ) {
-        val base = defaultSynthesizeOptions()
+        val base = baseOptions ?: defaultSynthesizeOptions()
         cancelled.set(false)
         val resolved = resolveSsmlPlan(ssml, base, speakerId)
         val optionsBySentence = resolved.associate { it.sentence to it.options }
