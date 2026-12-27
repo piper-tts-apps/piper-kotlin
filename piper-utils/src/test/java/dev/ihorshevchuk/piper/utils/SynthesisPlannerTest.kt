@@ -49,16 +49,14 @@ class SynthesisPlannerTest {
     }
 
     @Test
-    fun `ssml plan ranges are offsets into the concatenated plain text`() {
+    fun `ssml plan ranges are offsets into the original source`() {
         val ssml = "<speak><prosody rate=\"0.5\">Slow down.</prosody> Normal.</speak>"
-        // Concatenated plain text is "Slow down. Normal."
-        val plain = "Slow down. Normal."
         val planned = SynthesisPlanner.planSsml(ssml)
 
-        assertEquals(MarkerRange(0, 10), planned[0].range)
-        assertEquals(MarkerRange(11, 7), planned[1].range)
+        assertEquals(MarkerRange(27, 10), planned[0].range)
+        assertEquals(MarkerRange(48, 7), planned[1].range)
         for (p in planned) {
-            assertEquals(p.text, plain.substring(p.range.location, p.range.location + p.range.length))
+            assertEquals(p.text, ssml.substring(p.range.location, p.range.location + p.range.length))
         }
     }
 
@@ -68,8 +66,9 @@ class SynthesisPlannerTest {
         assertEquals(2, planned.size)
         // SSML default rate is 1.0 (normal speed).
         assertTrue(planned.all { it.rate == 1.0f })
-        assertEquals(MarkerRange(0, 6), planned[0].range)
-        assertEquals(MarkerRange(7, 6), planned[1].range)
+        // Ranges address the SSML source, markup included.
+        assertEquals(MarkerRange(7, 6), planned[0].range)
+        assertEquals(MarkerRange(14, 6), planned[1].range)
     }
 
     @Test
@@ -81,14 +80,17 @@ class SynthesisPlannerTest {
     }
 
     @Test
-    fun `sentence with collapsed whitespace is still planned without a range`() {
-        // Normalization collapses the inner whitespace, so the sentence text
-        // no longer occurs verbatim: it is still synthesized (with a
-        // not-found range and no markers) instead of dropping the audio.
-        val planned = SynthesisPlanner.plan("Hello     world.")
+    fun `sentence with collapsed whitespace still locates in the source`() {
+        // Normalization collapses the inner whitespace; the sentence
+        // range covers the original span and the source map lands word
+        // offsets on the original text.
+        val text = "Hello     world."
+        val planned = SynthesisPlanner.plan(text)
         assertEquals(1, planned.size)
         assertEquals("Hello world.", planned[0].text)
-        assertEquals(SynthesisPlanner.RANGE_NOT_FOUND, planned[0].range)
+        assertEquals(MarkerRange(0, text.length), planned[0].range)
+        val world = planned[0].sourceMap!!.sourceRange(6, 5)!!
+        assertEquals("world", text.substring(world.location, world.location + world.length))
     }
 
     @Test
@@ -105,11 +107,11 @@ class SynthesisPlannerTest {
     }
 
     @Test
-    fun `ssml pause sentence carries the break position`() {
+    fun `ssml pause sentence carries the break tag span`() {
         val planned = SynthesisPlanner.planSsml("Hi.<break time=\"100ms\"/>Bye.")
 
         assertEquals(3, planned.size)
-        assertEquals(MarkerRange(3, 0), planned[1].range)
+        assertEquals(MarkerRange(3, 21), planned[1].range)
         assertEquals(100L, planned[1].pauseMillis)
     }
 }

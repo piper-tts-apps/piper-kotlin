@@ -13,7 +13,8 @@ import org.junit.Test
  * text without gaps or overlaps.
  *
  * [resolveSsmlPlan] is the JVM-testable extraction of the resolveOptions
- * closure inside PiperEngine.synthesizeSsml.
+ * closure inside PiperEngine.synthesizeSsml. Marker ranges address the
+ * original SSML source.
  */
 class PiperEngineSsmlPlanTest {
 
@@ -55,16 +56,18 @@ class PiperEngineSsmlPlanTest {
     }
 
     @Test
-    fun `ranges tile the concatenated plain text`() {
+    fun `ranges address the original ssml source`() {
         val resolved = resolveSsmlPlan(ssml, base, speakerId = 7)
-        val plain = "Slow part here.Fast part here."
 
         assertEquals(2, resolved.size)
-        assertEquals(MarkerRange(0, 15), resolved[0].sentence.range)
-        assertEquals(MarkerRange(15, 15), resolved[1].sentence.range)
-        // Ranges must reconstruct the concatenated text exactly.
-        val rebuilt = resolved.joinToString("") { plain.substring(it.sentence.range.location, it.sentence.range.location + it.sentence.range.length) }
-        assertEquals(plain, rebuilt)
+        for (r in resolved) {
+            val range = r.sentence.range
+            assertEquals(
+                r.sentence.text,
+                ssml.substring(range.location, range.location + range.length)
+            )
+        }
+        assertTrue(resolved[0].sentence.range.location < resolved[1].sentence.range.location)
     }
 
     @Test
